@@ -1,0 +1,124 @@
+# One tap to change T Coronae Borealis's status for the Skydar app (tcrb.json at the top of the site).
+#
+# On GitHub (or the GitHub iPhone app): Actions → "T CrB status" → Run workflow. Pick what's happening, add the
+# brightness from the reports, and run. The app checks the file every few hours; once it reads "erupted", Tonight
+# shows a "new star" card and Pro users get one alert. No JSON to type, so nothing can be mistyped.
+
+name: T CrB status
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "What's happening"
+        type: choice
+        options: [erupted, faded, waiting]
+        default: erupted
+        required: true
+      magnitude:
+        description: "Brightness from the reports, e.g. 2.2 (erupted only; blank = 2.5)"
+        type: string
+        required: false
+      note:
+        description: "Optional line shown in the app, e.g. Spotted by observers overnight, near its peak."
+        type: string
+        required: false
+      since:
+        description: "When it erupted, e.g. 2027-03-02 or 2027-03-02 04:00 (UTC). Blank = keep the date already set, else now"
+        type: string
+        required: false
+
+permissions:
+  contents: write   # commit tcrb.json
+  pages: write      # ask GitHub Pages to rebuild
+
+concurrency:
+  group: tcrb-status
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write tcrb.json
+        env:
+          STATE: ${{ inputs.state }}
+          MAGNITUDE: ${{ inputs.magnitude }}
+          NOTE: ${{ inputs.note }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          python3 - <<'EOF'
+          import datetime, json, os, sys
+
+          state = os.environ["STATE"].strip()
+          magnitude = os.environ.get("MAGNITUDE", "").strip()
+          note = os.environ.get("NOTE", "").strip()
+          since = os.environ.get("SINCE", "").strip()
+
+          try:
+              old = json.load(open("tcrb.json"))
+          except Exception:
+              old = {}
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          def parse_since(text):
+              text = text.replace("T", " ").replace("Z", "").replace("UTC", "").strip()
+              for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                  try:
+                      return datetime.datetime.strptime(text, fmt).replace(tzinfo=datetime.timezone.utc)
+                  except ValueError:
+                      pass
+              fail(f'"{text}" isn\'t a date. Use 2027-03-02 or 2027-03-02 04:00.')
+
+          if state == "waiting":
+              status = {"state": "waiting"}
+          elif state in ("erupted", "faded"):
+              status = {"state": state}
+              if since:
+                  when = parse_since(since)
+              elif old.get("since"):
+                  when = parse_since(old["since"])
+              else:
+                  when = datetime.datetime.now(datetime.timezone.utc)
+              status["since"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+              if state == "erupted" and magnitude:
+                  try:
+                      value = float(magnitude.replace(",", "."))
+                  except ValueError:
+                      fail(f'"{magnitude}" isn\'t a number. Use something like 2.2.')
+                  if not -2 <= value <= 11:
+                      fail(f"Magnitude {value} looks wrong: T CrB erupts to about 2, and is about 10 when quiet.")
+                  status["magnitude"] = round(value, 1)
+              if note:
+                  status["note"] = note[:200]
+          else:
+              fail(f"Unknown state {state}")
+
+          text = json.dumps(status, ensure_ascii=False) + "\n"
+          open("tcrb.json", "w").write(text)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### tcrb.json is now\n\n```json\n{text}```\n\nPhones pick this up within a few hours.\n")
+          EOF
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tcrb.json
+          if git diff --cached --quiet; then echo "tcrb.json already says that"; exit 0; fi
+          git commit -m "T CrB: ${{ inputs.state }}"
+          git push
+
+      - name: Rebuild the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Pushes made by a workflow may not start a Pages build on their own.
+        run: gh api -X POST "repos/$GH_REPO/pages/builds" || echo "Pages will pick it up on its next build"
