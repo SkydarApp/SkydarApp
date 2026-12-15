@@ -12,8 +12,8 @@ on:
       state:
         description: "What's happening"
         type: choice
-        options: [erupted, faded, waiting]
-        default: erupted
+        options: [waiting, erupted, faded]
+        default: waiting
         required: true
       magnitude:
         description: "Brightness from the reports, e.g. 2.2 (erupted only; blank = 2.5)"
