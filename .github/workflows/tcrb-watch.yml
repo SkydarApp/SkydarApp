@@ -8,7 +8,9 @@ name: T CrB watch
 
 on:
   schedule:
-    - cron: "40 */2 * * *"   # every 2 hours; the feed lists the latest 10 reports, a few days' worth at most
+    # Asked for twice an hour because GitHub skips many scheduled runs (every 2 hours came out as 7 to 9, Dec 2026).
+    # The feed lists the latest 10 reports, a few days' worth at most.
+    - cron: "13,43 * * * *"
   workflow_dispatch:
 
 permissions:
