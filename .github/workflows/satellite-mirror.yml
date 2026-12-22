@@ -6,7 +6,8 @@
 # Only the fields the app uses are kept, compressed with raw DEFLATE (Starlink: 4.7 MB to about 0.5 MB).
 #
 # Launch Library 2 (The Space Devs) allows 15 requests an hour per address and asks apps to cache rather than have
-# every phone query it; launches are fetched about once an hour and trimmed to what Skydar shows.
+# every phone query it; launches are fetched about once an hour and trimmed to what Skydar shows. Who's aboard the
+# space station, what's docked and its spacewalks (Skydar 2.7) come from there too, every 6 hours.
 #
 # GitHub starts scheduled runs late and skips many of them (gaps of 3 to 26 hours when this was hourly, Dec 2026), so
 # this asks four times an hour, off the busy times, and each run fetches only what's due by the published files' age.
@@ -105,6 +106,61 @@ jobs:
               except Exception as error:
                   print(f"launches: skipped ({error})")
 
+          # The space station: crew, docked ships, spacewalks and what's coming up. Three requests, every 6 hours.
+          if due("station", 360):
+              try:
+                  def ll2(path):
+                      url = "https://ll.thespacedevs.com/2.3.0/" + path
+                      return json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60).read())
+
+                  crew, walks, expeditions = {}, [], []
+                  for e in ll2("expeditions/?space_station=4&is_active=true&mode=detailed")["results"]:
+                      expeditions.append(e["name"])
+                      for c in e.get("crew") or []:
+                          a = c.get("astronaut") or {}
+                          if not a.get("name") or a.get("in_space") is False:
+                              continue
+                          crew[a["name"]] = {
+                              "name": a["name"],
+                              "role": (c.get("role") or {}).get("role"),
+                              "priority": (c.get("role") or {}).get("priority"),
+                              "agency": (a.get("agency") or {}).get("abbrev"),
+                              "country": next((n.get("alpha_2_code") for n in a.get("nationality") or []), None),
+                              "launched": a.get("last_flight"),
+                          }
+                      for w in e.get("spacewalks") or []:
+                          walks.append({"name": w["name"], "start": w.get("start"), "end": w.get("end")})
+
+                  ships = []
+                  for port in ll2("space_stations/4/").get("docking_location") or []:
+                      docked = port.get("currently_docked") or {}
+                      flight = docked.get("flight_vehicle_chaser") or {}
+                      craft = flight.get("spacecraft") or {}
+                      if not craft.get("name"):
+                          continue
+                      config = craft.get("spacecraft_config") or {}
+                      ships.append({
+                          "name": craft["name"],
+                          "type": (config.get("type") or {}).get("name"),
+                          "port": port.get("name"),
+                          "docked": docked.get("docking"),
+                          "launched": (flight.get("launch") or {}).get("net"),
+                      })
+
+                  events = [{"name": e["name"], "type": (e.get("type") or {}).get("name"), "date": e.get("date"),
+                             "precision": (e.get("date_precision") or {}).get("abbrev")}
+                            for e in ll2("events/upcoming/?limit=50")["results"]
+                            if e.get("location") == "International Space Station"]
+
+                  assert crew and ships
+                  size = publish("station", {"fetched": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                             "source": "Launch Library 2 by The Space Devs", "expeditions": expeditions,
+                                             "crew": sorted(crew.values(), key=lambda c: (c["priority"] or 0, c["name"])),
+                                             "ships": ships, "spacewalks": walks, "events": events})
+                  print(f"station: {len(crew)} aboard, {len(ships)} ships, {size:,} bytes")
+              except Exception as error:
+                  print(f"station: skipped ({error})")
+
           # Orbits: CelesTrak updates every 2 hours and allows one download per update.
           KEYS = ["OBJECT_NAME", "OBJECT_ID", "NORAD_CAT_ID", "EPOCH", "MEAN_MOTION", "ECCENTRICITY",
                   "INCLINATION", "RA_OF_ASC_NODE", "ARG_OF_PERICENTER", "MEAN_ANOMALY", "BSTAR"]
@@ -134,7 +190,7 @@ jobs:
           if ! ls out/*.deflate >/dev/null 2>&1; then echo "Nothing new to publish"; exit 0; fi
           gh release view satellite-data >/dev/null 2>&1 || \
             gh release create satellite-data --title "Satellite data" --latest=false \
-              --notes "Orbits from CelesTrak (every 2 hours) and launches from Launch Library 2 by The Space Devs (hourly), mirrored for the Skydar app. Updated automatically."
+              --notes "Orbits from CelesTrak (every 2 hours) launches (hourly) and the space station's crew (every 6 hours) from Launch Library 2 by The Space Devs, mirrored for the Skydar app. Updated automatically."
           gh release upload satellite-data out/*.deflate --clobber
 
       - name: Keep the schedule running
